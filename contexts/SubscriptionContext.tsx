@@ -7,6 +7,13 @@ import { supabase } from '../lib/supabase';
 import { setSyncEnabled, setSyncForced } from '../lib/syncMode';
 import { runCloudRetentionCleanup } from '../lib/cloudRetention';
 import { buildCheckoutStatusUrl } from '../lib/webAppUrl';
+import {
+  canUseApplePurchases,
+  isApplePurchaseCancelled,
+  openAppleSubscriptionManagement,
+  purchaseApplePlan,
+  restoreApplePurchases as restoreRevenueCatPurchases,
+} from '../lib/applePurchases';
 import type { PlanType, SubscriptionStatus } from '../types/database';
 
 type CheckoutPlan = 'store' | 'org_standard' | 'org_premium';
@@ -61,6 +68,8 @@ interface SubscriptionContextValue {
   isOrgPlan: boolean;
   openCheckout: (plan: CheckoutPlan) => Promise<void>;
   openPortal: () => Promise<void>;
+  restoreApplePurchases: () => Promise<void>;
+  canPurchaseWithApple: boolean;
 }
 
 const SubscriptionContext = createContext<SubscriptionContextValue | null>(null);
@@ -74,7 +83,7 @@ export const useSubscription = (): SubscriptionContextValue => {
 export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { authState } = useAuth();
+  const { authState, refreshSubscription } = useAuth();
 
   const subscription = authState.status === 'authenticated' ? authState.subscription : null;
 
@@ -95,6 +104,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
   const canSync = hasPaidFeatureAccess;
   const canAccessHQ = hasPaidFeatureAccess;
   const maxStores = isTrialing ? 30 : getMaxStoresByPlan(plan);
+  const canPurchaseWithApple = canUseApplePurchases();
 
   // ログインコードの場合はSync有効、デモモードでは無効
   const isLoginCode = authState.status === 'login_code';
@@ -214,6 +224,10 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
+  const syncApplePurchase = useCallback(async (accessToken: string) => {
+    return invokeEdgeFunctionWithAuth('sync-apple-purchase', accessToken);
+  }, [invokeEdgeFunctionWithAuth]);
+
   const openCheckout = useCallback(async (targetPlan: CheckoutPlan) => {
     if (authState.status !== 'authenticated') return;
 
@@ -221,6 +235,21 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
       const accessToken = await resolveValidAccessToken();
       if (!accessToken) {
         Alert.alert('エラー', 'セッションが切れました。再度ログインしてください。');
+        return;
+      }
+
+      if (Platform.OS === 'ios' && canPurchaseWithApple) {
+        try {
+          await purchaseApplePlan(authState.user.id, targetPlan);
+          await syncApplePurchase(accessToken);
+          await refreshSubscription();
+          Alert.alert('購入完了', 'App Store での購入を反映しました。');
+        } catch (purchaseError) {
+          if (isApplePurchaseCancelled(purchaseError)) {
+            return;
+          }
+          throw purchaseError;
+        }
         return;
       }
 
@@ -256,12 +285,22 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
         'プラン変更の処理に失敗しました。しばらくしてからもう一度お試しください。'
       );
     }
-  }, [authState.status, invokeEdgeFunctionWithAuth, resolveValidAccessToken]);
+  }, [authState, canPurchaseWithApple, invokeEdgeFunctionWithAuth, refreshSubscription, resolveValidAccessToken, syncApplePurchase]);
 
   const openPortal = useCallback(async () => {
     if (authState.status !== 'authenticated') return;
 
     try {
+      if (Platform.OS === 'ios' && canPurchaseWithApple) {
+        const url = await openAppleSubscriptionManagement(authState.user.id);
+        if (url) {
+          await NativeLinking.openURL(url);
+        } else {
+          Alert.alert('App Store課金', 'サブスクリプション管理先が見つからないため、復元が必要な場合は料金プラン画面から「購入を復元」を実行してください。');
+        }
+        return;
+      }
+
       const accessToken = await resolveValidAccessToken();
       if (!accessToken) {
         Alert.alert('エラー', 'セッションが切れました。再度ログインしてください。');
@@ -283,7 +322,32 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
         'お支払い管理画面の表示に失敗しました。しばらくしてからもう一度お試しください。'
       );
     }
-  }, [authState.status, invokeEdgeFunctionWithAuth, resolveValidAccessToken]);
+  }, [authState, canPurchaseWithApple, invokeEdgeFunctionWithAuth, resolveValidAccessToken]);
+
+  const restoreApplePurchases = useCallback(async () => {
+    if (authState.status !== 'authenticated' || Platform.OS !== 'ios' || !canPurchaseWithApple) {
+      return;
+    }
+
+    try {
+      const accessToken = await resolveValidAccessToken();
+      if (!accessToken) {
+        Alert.alert('エラー', 'セッションが切れました。再度ログインしてください。');
+        return;
+      }
+
+      await restoreRevenueCatPurchases(authState.user.id);
+      await syncApplePurchase(accessToken);
+      await refreshSubscription();
+      Alert.alert('復元完了', 'App Store 購入をアカウントへ反映しました。');
+    } catch (error) {
+      if (isApplePurchaseCancelled(error)) {
+        return;
+      }
+      console.error('Failed to restore apple purchases:', error);
+      Alert.alert('エラー', '購入の復元に失敗しました。しばらくしてからもう一度お試しください。');
+    }
+  }, [authState, canPurchaseWithApple, refreshSubscription, resolveValidAccessToken, syncApplePurchase]);
 
   const value = useMemo(
     () => ({
@@ -297,8 +361,10 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({
       isOrgPlan,
       openCheckout,
       openPortal,
+      restoreApplePurchases,
+      canPurchaseWithApple,
     }),
-    [plan, status, canSync, canAccessHQ, maxStores, isTrialing, isOrgPlan, openCheckout, openPortal]
+    [plan, status, canSync, canAccessHQ, maxStores, isTrialing, isOrgPlan, openCheckout, openPortal, restoreApplePurchases, canPurchaseWithApple]
   );
 
   return (

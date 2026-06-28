@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import { supabase, hasSupabaseEnvConfigured } from '../lib/supabase';
-import { buildNativeAuthBridgeUrl, getWebAppBaseUrl } from '../lib/webAppUrl';
+import { getWebAppBaseUrl } from '../lib/webAppUrl';
 import type { User } from '@supabase/supabase-js';
 import type { Profile, Subscription, Branch } from '../types/database';
 
@@ -45,6 +45,7 @@ interface AuthContextValue {
   exitLoginCode: () => void;
   refreshProfile: () => Promise<void>;
   refreshSubscription: () => Promise<Subscription | null>;
+  deleteAccount: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -385,10 +386,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithProvider = useCallback(async (provider: 'google' | 'apple') => {
     const browserReturnUrl = getOAuthRedirectUri();
-    const redirectTo =
-      Platform.OS === 'web'
-        ? browserReturnUrl
-        : buildNativeAuthBridgeUrl(browserReturnUrl) ?? browserReturnUrl;
+    const redirectTo = browserReturnUrl;
     console.log('[Auth] OAuth redirectTo:', redirectTo);
     const oauthOptions = {
       redirectTo,
@@ -574,6 +572,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return data;
   }, [authState, ensureUserBootstrapData]);
 
+  const deleteAccount = useCallback(async () => {
+    if (authState.status !== 'authenticated') {
+      throw new Error('認証済みユーザーのみ削除できます');
+    }
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    if (!accessToken) {
+      throw new Error('認証情報を取得できませんでした');
+    }
+
+    const { data, error } = await supabase.functions.invoke('delete-account', {
+      body: { accessToken },
+    });
+
+    if (error) throw error;
+    if (data?.success !== true) {
+      throw new Error(data?.error ?? 'アカウント削除に失敗しました');
+    }
+
+    await supabase.auth.signOut();
+    setAuthState({ status: 'unauthenticated' });
+    await clearLoginCodeSession();
+  }, [authState.status, clearLoginCodeSession]);
+
   return (
     <AuthContext.Provider
       value={{
@@ -592,6 +615,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         exitLoginCode,
         refreshProfile,
         refreshSubscription,
+        deleteAccount,
       }}
     >
       {children}

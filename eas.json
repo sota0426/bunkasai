@@ -6,13 +6,28 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://jaxisadfrhcuntrdzemh.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_DTwws_4kH9pZKndjYr0FGw_M4aVnitV",
+        "EXPO_PUBLIC_WEB_BASE_URL": "https://festival-pos-app.vercel.app"
+      }
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://jaxisadfrhcuntrdzemh.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_DTwws_4kH9pZKndjYr0FGw_M4aVnitV",
+        "EXPO_PUBLIC_WEB_BASE_URL": "https://festival-pos-app.vercel.app"
+      }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://jaxisadfrhcuntrdzemh.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_DTwws_4kH9pZKndjYr0FGw_M4aVnitV",
+        "EXPO_PUBLIC_WEB_BASE_URL": "https://festival-pos-app.vercel.app"
+      }
     }
   },
   "submit": {

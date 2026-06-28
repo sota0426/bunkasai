@@ -1,6 +1,7 @@
 import { View, Text, TouchableOpacity, ActivityIndicator, TextInput, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useState } from 'react';
+import * as AppleAuthentication from 'expo-apple-authentication';
 import Svg, { Path } from 'react-native-svg';
 import { useAuth } from '../../contexts/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -21,8 +22,8 @@ interface AuthSignInProps {
 }
 
 export const AuthSignIn = ({ onBack }: AuthSignInProps) => {
-  const { signInWithGoogle, signInWithEmail, signUpWithEmail } = useAuth();
-  const [loading, setLoading] = useState<'google' | 'email_signin' | 'email_signup' | null>(null);
+  const { signInWithGoogle, signInWithApple, signInWithEmail, signUpWithEmail } = useAuth();
+  const [loading, setLoading] = useState<'google' | 'apple' | 'email_signin' | 'email_signup' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('');
@@ -52,6 +53,24 @@ export const AuthSignIn = ({ onBack }: AuthSignInProps) => {
       }
       const msg = e?.message ? ` (${e.message})` : '';
       setError(`Googleログインに失敗しました${msg}`);
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  const handleAppleSignIn = async () => {
+    try {
+      setLoading('apple');
+      setError(null);
+      setInfo(null);
+      await signInWithApple();
+    } catch (e: any) {
+      if (String(e?.message ?? '').includes('キャンセル')) {
+        setInfo('Appleログインをキャンセルしました。');
+        return;
+      }
+      const msg = e?.message ? ` (${e.message})` : '';
+      setError(`Appleログインに失敗しました${msg}`);
     } finally {
       setLoading(null);
     }
@@ -208,6 +227,18 @@ export const AuthSignIn = ({ onBack }: AuthSignInProps) => {
               )}
               <Text className="text-gray-800 font-bold text-base">Googleでサインイン</Text>
             </TouchableOpacity>
+
+            {Platform.OS === 'ios' && (
+              <View className="mb-3">
+                <AppleAuthentication.AppleAuthenticationButton
+                  buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
+                  buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.BLACK}
+                  cornerRadius={16}
+                  style={{ width: '100%', height: 56, opacity: loading === null ? 1 : 0.6 }}
+                  onPress={handleAppleSignIn}
+                />
+              </View>
+            )}
 
             {/* 区切り線 */}
             <View className="flex-row items-center m-6">

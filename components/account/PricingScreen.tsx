@@ -164,9 +164,10 @@ const PLANS: PlanCard[] = [
 ];
 
 export const PricingScreen = ({ onBack, onNavigateToAuth }: PricingScreenProps) => {
-  const { plan: currentPlan, status, openCheckout } = useSubscription();
+  const { plan: currentPlan, status, openCheckout, restoreApplePurchases, canPurchaseWithApple } = useSubscription();
   const { authState } = useAuth();
   const [loading, setLoading] = useState<PaidPlanKey | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const currentPlanKey = normalizePlanKey(currentPlan);
   const initialIndex = Math.max(PLANS.findIndex((plan) => plan.key === currentPlanKey), 0);
   const [selectedIndex, setSelectedIndex] = useState(initialIndex);
@@ -214,22 +215,28 @@ export const PricingScreen = ({ onBack, onNavigateToAuth }: PricingScreenProps) 
   const actionLabel = useMemo(() => {
     if (status === 'trialing') {
       if (selectedPlan.key === 'free') return '7日間無料トライアル中';
-      if (isNativeIOS) return 'Safariで申込ページを開く';
     }
     if (selectedPlan.key === 'free') {
       return currentPlanKey === 'free' ? '現在のプランです' : '無料プランを利用中';
     }
     if (isCurrent) return '現在のプランです';
-    if (isNativeIOS) return 'Safariで申込ページを開く';
     if (currentPlanKey === 'org_standard' && selectedPlan.key === 'org_premium') {
       return '差額でこのプランにアップグレード';
     }
+    if (isNativeIOS && canPurchaseWithApple) return 'App Storeで購入';
     if (currentPlanKey === 'free') return 'このプランに変更';
     return 'このプランを購入';
-  }, [currentPlanKey, isCurrent, isNativeIOS, selectedPlan.key, status]);
+  }, [canPurchaseWithApple, currentPlanKey, isCurrent, isNativeIOS, selectedPlan.key, status]);
 
   const handleSelectPlan = async () => {
     if (selectedPlan.key === 'free' || isCurrent) return;
+    if (isNativeIOS && !canPurchaseWithApple) {
+      Alert.alert(
+        'iPhoneでの課金設定について',
+        'このビルドでは App Store 課金の設定が未完了です。RevenueCat の iOS API Key と商品設定を反映したビルドで再度お試しください。'
+      );
+      return;
+    }
     if (authState.status !== 'authenticated') {
       Alert.alert(
         'ログインが必要です',
@@ -252,6 +259,15 @@ export const PricingScreen = ({ onBack, onNavigateToAuth }: PricingScreenProps) 
     }
   };
 
+  const handleRestorePurchases = async () => {
+    try {
+      setRestoring(true);
+      await restoreApplePurchases();
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   return (
     <SafeAreaView className="flex-1 bg-stone-100">
       <View className="px-5 pt-3 pb-3 border-b border-stone-200 bg-stone-100">
@@ -261,7 +277,28 @@ export const PricingScreen = ({ onBack, onNavigateToAuth }: PricingScreenProps) 
       </View>
 
 
-      <View className="flex-1 pt-2">
+        <View className="flex-1 pt-2">
+        {isNativeIOS && authState.status === 'authenticated' ? (
+          <View className="px-5 pb-3">
+            <View className="rounded-2xl border border-slate-200 bg-white px-4 py-4">
+              <Text className="text-sm font-semibold text-slate-800">iPhone / iPad の購入</Text>
+              <Text className="mt-1 text-xs leading-5 text-slate-500">
+                iOS では App Store の課金シートで購入します。機種変更や再インストール時は購入の復元を実行してください。
+              </Text>
+              <TouchableOpacity
+                onPress={handleRestorePurchases}
+                disabled={restoring || !canPurchaseWithApple}
+                activeOpacity={0.8}
+                className={`mt-3 rounded-xl px-4 py-3 ${canPurchaseWithApple ? 'bg-slate-900' : 'bg-slate-300'}`}
+              >
+                <Text className="text-center font-semibold text-white">
+                  {restoring ? '復元中...' : '購入を復元'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
+
         {isWeb ? (
           <ScrollView
             horizontal
@@ -390,26 +427,37 @@ export const PricingScreen = ({ onBack, onNavigateToAuth }: PricingScreenProps) 
             </Text>
           </View>
         ) : null}
-        <TouchableOpacity
-          onPress={handleSelectPlan}
-          disabled={selectedPlan.key === 'free' || isCurrent || loading !== null}
-          activeOpacity={0.85}
-          className={`mt-3 rounded-2xl py-3.5 items-center ${
-            selectedPlan.key === 'free' || isCurrent || loading !== null
-              ? 'bg-stone-200'
-              : selectedPlan.tone.button
-          }`}
-        >
-          <Text
-            className={`font-bold text-base ${
+        {isNativeIOS && selectedPlan.key !== 'free' && !isCurrent ? (
+          <View className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
+            <Text className="text-sm font-bold text-amber-950">
+              プラン契約は現在Web版でのみ受け付けています
+            </Text>
+            <Text className="mt-1 text-xs leading-5 text-amber-900">
+              iOSアプリでは無料機能とログイン機能をご利用いただけます。有料プランの申込みはWeb版から行ってください。
+            </Text>
+          </View>
+        ) : (
+          <TouchableOpacity
+            onPress={handleSelectPlan}
+            disabled={selectedPlan.key === 'free' || isCurrent || loading !== null}
+            activeOpacity={0.85}
+            className={`mt-3 rounded-2xl py-3.5 items-center ${
               selectedPlan.key === 'free' || isCurrent || loading !== null
-                ? 'text-stone-500'
-                : selectedPlan.tone.buttonText
+                ? 'bg-stone-200'
+                : selectedPlan.tone.button
             }`}
           >
-            {loading === selectedPlan.key ? '処理中...' : actionLabel}
-          </Text>
-        </TouchableOpacity>
+            <Text
+              className={`font-bold text-base ${
+                selectedPlan.key === 'free' || isCurrent || loading !== null
+                  ? 'text-stone-500'
+                  : selectedPlan.tone.buttonText
+              }`}
+            >
+              {loading === selectedPlan.key ? '処理中...' : actionLabel}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
     </SafeAreaView>
   );

@@ -20,6 +20,8 @@ import { alertNotify, alertConfirm } from '../../../lib/alertUtils';
 import { formatBranchDisplayTitle } from '../../../lib/branchDisplay';
 import { cleanupLegacyNoneCategory } from '../../../lib/menuCategoryCleanup';
 import { allocateRemoteOrderNumber, buildTransactionCode } from '../../../lib/orderNumber';
+import { isNetworkAvailable } from '../../../lib/network';
+import { syncPendingTransaction } from '../../../lib/transactionSync';
 import type {
   Branch,
   Menu,
@@ -580,6 +582,23 @@ const sortMenus = useCallback((list: Menu[]) => sortMenusByDisplay(list), []);
     return buildTransactionCode(branch.branch_code, orderNumber);
   };
 
+  const getTransactionCode = async (createdAt: Date): Promise<string> => {
+    if (!canSyncToSupabase || !isNetworkAvailable()) {
+      return generateTransactionCode();
+    }
+
+    try {
+      return buildTransactionCode(
+        branch.branch_code,
+        await allocateRemoteOrderNumber(branch.id, 'transaction'),
+        createdAt,
+      );
+    } catch (error) {
+      console.log('Falling back to local order number allocation:', error);
+      return generateTransactionCode();
+    }
+  };
+
   const processPayment = async (
     paymentMethod: 'paypay' | 'voucher' | 'cash',
     cashReceived?: number,
@@ -594,13 +613,7 @@ const sortMenus = useCallback((list: Menu[]) => sortMenusByDisplay(list), []);
     try {
       const transactionId = Crypto.randomUUID();
       const createdAt = new Date();
-      const transactionCode = canSyncToSupabase
-        ? buildTransactionCode(
-            branch.branch_code,
-            await allocateRemoteOrderNumber(branch.id, 'transaction'),
-            createdAt,
-          )
-        : await generateTransactionCode();
+      const transactionCode = await getTransactionCode(createdAt);
       const now = createdAt.toISOString();
 
       // お釣り計算（UI表示用のみ、DBには保存しない）
@@ -648,45 +661,9 @@ const sortMenus = useCallback((list: Menu[]) => sortMenusByDisplay(list), []);
       setMenus(updatedMenus);
 
       // Try to sync with Supabase
-      if (canSyncToSupabase) {
+      if (canSyncToSupabase && isNetworkAvailable()) {
         try {
-          const { error: transError } = await supabase.from('transactions').insert({
-            id: transactionId,
-            branch_id: branch.id,
-            transaction_code: transactionCode,
-            total_amount: totalAmount,
-            payment_method: paymentMethod,
-            status: 'completed',
-            fulfillment_status: 'pending',
-            created_at: now,
-            cancelled_at: null,
-            served_at: null,
-          });
-
-          if (transError) throw transError;
-
-          const transactionItems = cart.map((item) => ({
-            id: Crypto.randomUUID(),
-            transaction_id: transactionId,
-            menu_id: item.menu_id,
-            menu_name: item.menu_name,
-            quantity: item.quantity,
-            unit_price: item.unit_price,
-            subtotal: item.subtotal,
-          }));
-
-          const { error: itemsError } = await supabase.from('transaction_items').insert(transactionItems);
-          if (itemsError) throw itemsError;
-
-          for (const menu of updatedMenus) {
-            const cartItem = cart.find((item) => item.menu_id === menu.id);
-            if (cartItem && menu.stock_management) {
-              await supabase
-                .from('menus')
-                .update({ stock_quantity: menu.stock_quantity, updated_at: now })
-              .eq('id', menu.id);
-            }
-          }
+          await syncPendingTransaction(transaction);
 
           if (importedMobileOrderRequestIds.length > 0) {
             const { error: mobileOrderCompleteError } = await supabase

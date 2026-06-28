@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { isSupabaseConfigured } from '../lib/supabase';
 import {
   getPendingTransactions,
   markTransactionSynced,
@@ -9,9 +9,10 @@ import {
   getLastSyncTime,
   clearAllPendingTransactions,
 } from '../lib/storage';
-import * as Crypto from 'expo-crypto';
 import { useAuth } from '../contexts/AuthContext';
 import { useSubscription } from '../contexts/SubscriptionContext';
+import { isNetworkAvailable } from '../lib/network';
+import { syncPendingTransaction } from '../lib/transactionSync';
 
 const SYNC_INTERVAL = 60 * 60 * 1000; // 1 hour in milliseconds
 // 未同期データがある場合のリトライ間隔（短め）
@@ -61,6 +62,9 @@ export const useSync = () => {
     if (!isSupabaseConfigured() || !canUseSyncFlow || syncInProgress.current) {
       return 'none';
     }
+    if (!isNetworkAvailable()) {
+      return 'none';
+    }
 
     syncInProgress.current = true;
     let hasError = false;
@@ -81,82 +85,7 @@ export const useSync = () => {
 
       for (const transaction of unsynced) {
         try {
-          // Check if transaction already exists
-          const { data: existing } = await supabase
-            .from('transactions')
-            .select('id')
-            .eq('id', transaction.id)
-            .single();
-
-          if (existing) {
-            // Already synced, mark as synced locally
-            await markTransactionSynced(transaction.id);
-            continue;
-          }
-
-          // Insert transaction
-          const { error: transError } = await supabase.from('transactions').insert({
-            id: transaction.id,
-            branch_id: transaction.branch_id,
-            transaction_code: transaction.transaction_code,
-            total_amount: transaction.total_amount,
-            payment_method: transaction.payment_method,
-            status: 'completed',
-            fulfillment_status: 'pending',
-            created_at: transaction.created_at,
-            cancelled_at: null,
-            served_at: null,
-          });
-
-          if (transError) {
-            console.error('Error syncing transaction:', transError);
-            hasError = true;
-            errorBranchId = transaction.branch_id;
-            // 23503 = foreign key violation (branch_id not in branches table)
-            if (transError.code === '23503') {
-              errorMessage = `branch_id が存在しません (${transaction.branch_id.slice(0, 8)}...)。\nDBリセット後にローカルの古いデータが残っている可能性があります。`;
-            } else {
-              errorMessage = transError.message;
-            }
-            continue;
-          }
-
-          // Insert transaction items
-          const menuIds = transaction.items
-            .map((item) => item.menu_id)
-            .filter((id): id is string => !!id);
-          const existingMenuIds = new Set<string>();
-          if (menuIds.length > 0) {
-            const { data: existingMenus } = await supabase
-              .from('menus')
-              .select('id')
-              .in('id', menuIds);
-            if (existingMenus) {
-              existingMenus.forEach((m) => existingMenuIds.add(m.id));
-            }
-          }
-
-          const transactionItems = transaction.items.map((item) => ({
-            id: Crypto.randomUUID(),
-            transaction_id: transaction.id,
-            menu_id: item.menu_id && existingMenuIds.has(item.menu_id) ? item.menu_id : null,
-            menu_name: item.menu_name,
-            quantity: item.quantity,
-            unit_price: item.unit_price,
-            subtotal: item.subtotal,
-          }));
-
-          const { error: itemsError } = await supabase
-            .from('transaction_items')
-            .insert(transactionItems);
-
-          if (itemsError) {
-            console.error('Error syncing transaction items:', itemsError);
-            hasError = true;
-            errorBranchId = transaction.branch_id;
-            errorMessage = itemsError.message;
-            continue;
-          }
+          await syncPendingTransaction(transaction);
 
           // Mark as synced
           await markTransactionSynced(transaction.id);
@@ -164,6 +93,12 @@ export const useSync = () => {
         } catch (err) {
           console.error('Error syncing individual transaction:', err);
           hasError = true;
+          errorBranchId = transaction.branch_id;
+          if (typeof err === 'object' && err && 'code' in err && err.code === '23503') {
+            errorMessage = `branch_id が存在しません (${transaction.branch_id.slice(0, 8)}...)。\nDBリセット後にローカルの古いデータが残っている可能性があります。`;
+          } else if (typeof err === 'object' && err && 'message' in err && typeof err.message === 'string') {
+            errorMessage = err.message;
+          }
         }
       }
 

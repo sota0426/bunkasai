@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { ActivityIndicator, Modal as RNModal, Platform, Text, TouchableOpacity, TouchableWithoutFeedback, View } from 'react-native';
@@ -41,6 +41,7 @@ import { DemoBanner, SyncStatusBanner } from './components/common';
 import { DEMO_BRANCHES } from './data/demoData';
 import { DemoMobileOrderClient } from './components/customer/DemoMobileOrderClient';
 import { MobileOrderClient } from './components/customer/MobileOrderClient';
+import { PublicInfoPage } from './components/legal/PublicInfoPage';
 
 type Screen =
   // 新画面
@@ -53,6 +54,8 @@ type Screen =
   | 'my_stores'
   | 'mobile_order_client'
   | 'mobile_order_demo_client'
+  | 'privacy_page'
+  | 'delete_account_page'
   // 既存画面
   | 'home'
   | 'hq_home'
@@ -71,9 +74,13 @@ type Screen =
 
 function AppContent() {
   const { authState, enterDemo, enterGuest, exitDemo, exitGuest, hasDemoReturnTarget, refreshSubscription } = useAuth();
+  const previousPlanRef = useRef<string | null>(null);
 
   const [currentScreen, setCurrentScreen] = useState<Screen>(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      if (path === '/privacy') return 'privacy_page';
+      if (path === '/delete-account') return 'delete_account_page';
       const params = new URLSearchParams(window.location.search);
       if (params.get('mobile_order') === '1' && params.get('branch')) {
         return 'mobile_order_client';
@@ -176,6 +183,10 @@ function AppContent() {
     if (authState.status === 'authenticated') {
       const isTrialing = authState.subscription.status === 'trialing';
       if (authState.subscription.plan_type === 'free' && !isTrialing) {
+        if (Platform.OS === 'web') {
+          setCurrentScreen('pricing');
+          return;
+        }
         const { data, error } = await supabase
           .from('branches')
           .select('*')
@@ -309,7 +320,128 @@ function AppContent() {
     resolveLoginCodeBranch();
   }, [authState, currentScreen, resolveBranchForStore]);
 
-  // Stripe Checkout 完了後のリトライ付きサブスクリプション更新
+  const runPostUpgradeMigration = useCallback(async (organizationId: string | null) => {
+    if (authState.status !== 'authenticated') return;
+
+    try {
+      const localBranch = await getLocalBranch();
+      if (!localBranch) return;
+
+      const { data: dbBranch } = await supabase
+        .from('branches')
+        .select('*')
+        .eq('owner_id', authState.user.id)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (!dbBranch) return;
+
+      const targetBranchId = dbBranch.id;
+      const oldLocalBranchId = localBranch.id;
+      if (oldLocalBranchId !== targetBranchId) {
+        await replaceLocalBranchIdReferences(oldLocalBranchId, targetBranchId);
+      }
+
+      const [localMenus, localCategories, localPrepIngredients, localBudgetExpenses] =
+        await Promise.all([
+          getMenus(),
+          getMenuCategories(),
+          getPrepIngredients(targetBranchId),
+          getBudgetExpenses(),
+        ]);
+
+      await supabase
+        .from('branches')
+        .update({
+          branch_name: localBranch.branch_name,
+          password: localBranch.password,
+          sales_target: localBranch.sales_target,
+          status: localBranch.status,
+          owner_id: authState.user.id,
+          organization_id: organizationId,
+        })
+        .eq('id', targetBranchId);
+
+      await supabase.from('menus').delete().eq('branch_id', targetBranchId);
+      await supabase.from('menu_categories').delete().eq('branch_id', targetBranchId);
+
+      const branchCategories = localCategories.filter((category) => category.branch_id === targetBranchId);
+      const branchMenus = localMenus.filter((menu) => menu.branch_id === targetBranchId);
+      const categoryIdMap = new Map<string, string>();
+
+      const categoryRows: MenuCategory[] = branchCategories.map((category) => {
+        const nextId = isUuid(category.id) ? category.id : Crypto.randomUUID();
+        if (category.id !== nextId) {
+          categoryIdMap.set(category.id, nextId);
+        }
+        return {
+          ...category,
+          id: nextId,
+          branch_id: targetBranchId,
+        };
+      });
+      if (categoryRows.length > 0) {
+        const { error: categoryUploadError } = await supabase
+          .from('menu_categories')
+          .insert(categoryRows);
+        if (categoryUploadError) {
+          console.error('Upgrade migration: failed to upload menu categories', categoryUploadError);
+        }
+      }
+
+      const menuRows: Menu[] = branchMenus.map((menu) => {
+        const normalizedCategoryId = menu.category_id
+          ? categoryIdMap.get(menu.category_id) ??
+            (isUuid(menu.category_id) ? menu.category_id : null)
+          : null;
+
+        return {
+          ...menu,
+          id: isUuid(menu.id) ? menu.id : Crypto.randomUUID(),
+          branch_id: targetBranchId,
+          category_id: normalizedCategoryId,
+        };
+      });
+      if (menuRows.length > 0) {
+        const { error: menuUploadError } = await supabase.from('menus').insert(menuRows);
+        if (menuUploadError) {
+          console.error('Upgrade migration: failed to upload menus', menuUploadError);
+        }
+      }
+
+      const prepRows: PrepIngredient[] = localPrepIngredients.map((ingredient) => ({
+        ...ingredient,
+        branch_id: targetBranchId,
+      }));
+      if (prepRows.length > 0) {
+        const { error: prepUploadError } = await supabase
+          .from('prep_ingredients')
+          .upsert(prepRows, { onConflict: 'id' });
+        if (prepUploadError) {
+          console.error('Upgrade migration: failed to upload prep ingredients', prepUploadError);
+        }
+      }
+
+      const budgetRows: BudgetExpense[] = localBudgetExpenses
+        .filter((expense) => expense.branch_id === targetBranchId)
+        .map((expense) => ({ ...expense, synced: true }));
+      if (budgetRows.length > 0) {
+        const { error: expenseUploadError } = await supabase
+          .from('budget_expenses')
+          .upsert(budgetRows, { onConflict: 'id' });
+        if (expenseUploadError) {
+          console.error('Upgrade migration: failed to upload budget expenses', expenseUploadError);
+        }
+      }
+
+      await syncNow();
+    } catch (migrationError) {
+      console.error('Upgrade migration failed:', migrationError);
+    }
+  }, [authState, syncNow]);
+
+  // Checkout 完了後のリトライ付きサブスクリプション更新
   const handleCheckoutSuccess = useCallback(async () => {
     setCheckoutProcessing(true);
     try {
@@ -325,139 +457,34 @@ function AppContent() {
         }
       }
 
-      // 無料プランで作成していたローカルデータを、アップグレード後のDB店舗へ移行する
-      if (
-        authState.status === 'authenticated' &&
-        authState.subscription.plan_type === 'free' &&
-        upgradedSubscription &&
-        upgradedSubscription.plan_type !== 'free'
-      ) {
-        try {
-          const localBranch = await getLocalBranch();
-          if (localBranch) {
-            const { data: dbBranch } = await supabase
-              .from('branches')
-              .select('*')
-              .eq('owner_id', authState.user.id)
-              .order('created_at', { ascending: true })
-              .limit(1)
-              .maybeSingle();
-
-            if (dbBranch) {
-              const targetBranchId = dbBranch.id;
-              const oldLocalBranchId = localBranch.id;
-              if (oldLocalBranchId !== targetBranchId) {
-                await replaceLocalBranchIdReferences(oldLocalBranchId, targetBranchId);
-              }
-
-              const [localMenus, localCategories, localPrepIngredients, localBudgetExpenses] =
-                await Promise.all([
-                  getMenus(),
-                  getMenuCategories(),
-                  getPrepIngredients(targetBranchId),
-                  getBudgetExpenses(),
-                ]);
-
-              await supabase
-                .from('branches')
-                .update({
-                  branch_name: localBranch.branch_name,
-                  password: localBranch.password,
-                  sales_target: localBranch.sales_target,
-                  status: localBranch.status,
-                  owner_id: authState.user.id,
-                  organization_id: upgradedSubscription.organization_id ?? null,
-                })
-                .eq('id', targetBranchId);
-
-              // DB側に残っている初期データを消して、ローカルデータを優先反映
-              await supabase.from('menus').delete().eq('branch_id', targetBranchId);
-              await supabase.from('menu_categories').delete().eq('branch_id', targetBranchId);
-
-              const branchCategories = localCategories.filter((category) => category.branch_id === targetBranchId);
-              const branchMenus = localMenus.filter((menu) => menu.branch_id === targetBranchId);
-              const categoryIdMap = new Map<string, string>();
-
-              const categoryRows: MenuCategory[] = branchCategories.map((category) => {
-                const nextId = isUuid(category.id) ? category.id : Crypto.randomUUID();
-                if (category.id !== nextId) {
-                  categoryIdMap.set(category.id, nextId);
-                }
-                return {
-                  ...category,
-                  id: nextId,
-                  branch_id: targetBranchId,
-                };
-              });
-              if (categoryRows.length > 0) {
-                const { error: categoryUploadError } = await supabase
-                  .from('menu_categories')
-                  .insert(categoryRows);
-                if (categoryUploadError) {
-                  console.error('Upgrade migration: failed to upload menu categories', categoryUploadError);
-                }
-              }
-
-              const menuRows: Menu[] = branchMenus.map((menu) => {
-                const normalizedCategoryId = menu.category_id
-                  ? categoryIdMap.get(menu.category_id) ??
-                    (isUuid(menu.category_id) ? menu.category_id : null)
-                  : null;
-
-                return {
-                  ...menu,
-                  id: isUuid(menu.id) ? menu.id : Crypto.randomUUID(),
-                  branch_id: targetBranchId,
-                  category_id: normalizedCategoryId,
-                };
-              });
-              if (menuRows.length > 0) {
-                const { error: menuUploadError } = await supabase.from('menus').insert(menuRows);
-                if (menuUploadError) {
-                  console.error('Upgrade migration: failed to upload menus', menuUploadError);
-                }
-              }
-
-              const prepRows: PrepIngredient[] = localPrepIngredients.map((i) => ({
-                ...i,
-                branch_id: targetBranchId,
-              }));
-              if (prepRows.length > 0) {
-                const { error: prepUploadError } = await supabase
-                  .from('prep_ingredients')
-                  .upsert(prepRows, { onConflict: 'id' });
-                if (prepUploadError) {
-                  console.error('Upgrade migration: failed to upload prep ingredients', prepUploadError);
-                }
-              }
-
-              const budgetRows: BudgetExpense[] = localBudgetExpenses
-                .filter((e) => e.branch_id === targetBranchId)
-                .map((e) => ({ ...e, synced: true }));
-              if (budgetRows.length > 0) {
-                const { error: expenseUploadError } = await supabase
-                  .from('budget_expenses')
-                  .upsert(budgetRows, { onConflict: 'id' });
-                if (expenseUploadError) {
-                  console.error('Upgrade migration: failed to upload budget expenses', expenseUploadError);
-                }
-              }
-
-              // 未同期売上データは既存同期ロジックへ渡す
-              await syncNow();
-            }
-          }
-        } catch (migrationError) {
-          console.error('Upgrade migration failed:', migrationError);
-        }
-      }
-
       setMyStoresReturnScreen('account_dashboard');
       setCurrentScreen('my_stores');
+      if (upgradedSubscription && upgradedSubscription.plan_type !== 'free') {
+        previousPlanRef.current = upgradedSubscription.plan_type;
+      }
     } finally {
       setCheckoutProcessing(false);
     }
-  }, [authState, refreshSubscription, syncNow]);
+  }, [refreshSubscription]);
+
+  useEffect(() => {
+    if (authState.status !== 'authenticated') {
+      previousPlanRef.current = null;
+      return;
+    }
+
+    const currentPlan = authState.subscription.plan_type;
+    if (previousPlanRef.current === null) {
+      previousPlanRef.current = currentPlan;
+      return;
+    }
+
+    if (previousPlanRef.current === 'free' && currentPlan !== 'free') {
+      void runPostUpgradeMigration(authState.subscription.organization_id ?? null);
+    }
+
+    previousPlanRef.current = currentPlan;
+  }, [authState, runPostUpgradeMigration]);
 
   // ?checkout=success URL パラメータ検出
   useEffect(() => {
@@ -539,6 +566,14 @@ function AppContent() {
   }, [authState.status, handleCheckoutSuccess, pendingCheckoutResult]);
 
   // ローディング中
+  if (Platform.OS === 'web' && currentScreen === 'privacy_page') {
+    return <PublicInfoPage kind="privacy" />;
+  }
+
+  if (Platform.OS === 'web' && currentScreen === 'delete_account_page') {
+    return <PublicInfoPage kind="delete-account" />;
+  }
+
   if (authState.status === 'loading') {
     return (
       <View className="flex-1 justify-center items-center bg-gray-50">

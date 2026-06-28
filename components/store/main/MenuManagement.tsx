@@ -1691,7 +1691,9 @@ export const MenuManagement = ({ branch, onBack }: MenuManagementProps) => {
           {orderedCategories.length === 0 ? (
             flatMenusWithoutCategory.length === 0 ? (
               <View className="items-center py-16 px-6">
-                <Text className="text-5xl mb-4">🍽️</Text>
+                <View className="mb-4 h-20 w-20 items-center justify-center rounded-full bg-blue-50">
+                  <Feather name="coffee" size={36} color="#2563EB" />
+                </View>
                 <Text className="text-gray-700 text-lg font-bold mb-2">メニューがありません</Text>
                 <Text className="text-gray-400 text-sm text-center mb-8 leading-5">
                   最初のメニューを追加して{'\n'}お客様に提供する商品を登録しましょう
@@ -1720,7 +1722,9 @@ export const MenuManagement = ({ branch, onBack }: MenuManagementProps) => {
             )
           ) : menuSections.length === 0 ? (
             <View className="items-center py-16 px-6">
-              <Text className="text-5xl mb-4">🍽️</Text>
+              <View className="mb-4 h-20 w-20 items-center justify-center rounded-full bg-blue-50">
+                <Feather name="coffee" size={36} color="#2563EB" />
+              </View>
               <Text className="text-gray-700 text-lg font-bold mb-2">メニューがありません</Text>
               <Text className="text-gray-400 text-sm text-center mb-8 leading-5">
                 最初のメニューを追加して{'\n'}お客様に提供する商品を登録しましょう
@@ -1807,7 +1811,7 @@ export const MenuManagement = ({ branch, onBack }: MenuManagementProps) => {
               </Card>
               {/* ヒントバナー */}
               <View className="flex-row items-center bg-blue-50 rounded-xl px-3 py-2.5 gap-2">
-                <Text className="text-blue-400 text-base">💡</Text>
+                <Feather name="info" size={16} color="#60A5FA" />
                 <Text className="text-blue-600 text-xs flex-1 leading-4">
                   ↑↓ でカテゴリの表示順を変更できます。メニュー画面の並び順に反映されます。
                 </Text>
@@ -1883,7 +1887,9 @@ export const MenuManagement = ({ branch, onBack }: MenuManagementProps) => {
           }}
           ListEmptyComponent={
             <View className="items-center py-16 px-6">
-              <Text className="text-5xl mb-4">📂</Text>
+              <View className="mb-4 h-20 w-20 items-center justify-center rounded-full bg-blue-50">
+                <Feather name="folder" size={36} color="#2563EB" />
+              </View>
               <Text className="text-gray-700 text-lg font-bold mb-2">カテゴリがありません</Text>
               <Text className="text-gray-400 text-sm text-center mb-8 leading-5">
                 カテゴリを作成すると、メニューをグループに分けて管理できます

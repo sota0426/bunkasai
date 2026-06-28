@@ -1,0 +1,23 @@
+<svg width="1024" height="500" viewBox="0 0 1024 500" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1024" height="500" fill="#F7F1EB"/>
+  <circle cx="140" cy="96" r="88" fill="#E7D3C3"/>
+  <circle cx="938" cy="402" r="108" fill="#EADFD4"/>
+  <rect x="72" y="84" width="452" height="332" rx="32" fill="#FFFDFB"/>
+  <text x="72" y="174" fill="#2F3740" font-family="Hiragino Sans, Yu Gothic, sans-serif" font-size="78" font-weight="700">文化祭レジ</text>
+  <text x="72" y="236" fill="#5C6773" font-family="Hiragino Sans, Yu Gothic, sans-serif" font-size="28" font-weight="600">文化祭・模擬店向けPOSアプリ</text>
+  <text x="72" y="304" fill="#5C6773" font-family="Hiragino Sans, Yu Gothic, sans-serif" font-size="28" font-weight="500">レジ・売上管理・本部集計を</text>
+  <text x="72" y="346" fill="#5C6773" font-family="Hiragino Sans, Yu Gothic, sans-serif" font-size="28" font-weight="500">ひとつのアプリでまとめて管理</text>
+  <rect x="602" y="64" width="330" height="372" rx="42" fill="#FFFFFF"/>
+  <rect x="654" y="116" width="226" height="176" rx="26" fill="#2F3740"/>
+  <rect x="704" y="82" width="126" height="54" rx="12" fill="#2F3740"/>
+  <rect x="724" y="96" width="86" height="28" rx="4" fill="#FFFFFF"/>
+  <rect x="682" y="154" width="66" height="46" rx="4" fill="#FFFFFF"/>
+  <rect x="782" y="152" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="822" y="152" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="782" y="190" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="822" y="190" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="782" y="228" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="822" y="228" width="28" height="28" rx="3" fill="#FFFFFF"/>
+  <rect x="624" y="308" width="286" height="90" rx="18" fill="#2F3740"/>
+  <text x="767" y="365" text-anchor="middle" fill="#FFFFFF" font-family="Hiragino Sans, Yu Gothic, sans-serif" font-size="42" font-weight="700">POS</text>
+</svg>
